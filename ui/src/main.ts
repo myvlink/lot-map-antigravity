@@ -525,13 +525,21 @@ function fmtTokens(n: number): string {
 
 function shortModel(model: string): string {
   if (!model || model === 'model') return 'model';
-  let s = model
-    .trim()
+  const trimmed = model.trim();
+  const orchMatch = trimmed.match(/^gemini-pro-orchestrator-([a-z0-9]+)$/i);
+  if (orchMatch) {
+    return `orch-${orchMatch[1].toLowerCase()}`.slice(0, 12);
+  }
+  if (/^gemini-pro-orchestrator$/i.test(trimmed)) {
+    return 'orchestrator';
+  }
+  let s = trimmed
     .replace(/^gemini[- ](\d+(?:\.\d+)?[- ])?(?=[a-z])/i, '')
     .replace(/^gemini[- ]/i, '')
     .replace(/^claude[- ]/i, '')
     .replace(/-tiered-/i, '-')
     .replace(/-\d{8}$/, '')
+    .replace(/(\d)-(\d)(?=-|$)/g, '$1.$2')
     .replace(/\s*\(xhigh\)|-xhigh$/i, '-xh')
     .replace(/\s*\(high\)|-high$/i, '-hi')
     .replace(/\s*\(medium\)|-medium$/i, '-med')
@@ -539,10 +547,15 @@ function shortModel(model: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (s.length > 12) {
-    const first = s.split(/[- ]/)[0];
-    s = first.length > 12 ? first.slice(0, 12) : first;
+    const noEffort = s.replace(/-(xh|hi|med|lo)$/, '');
+    if (noEffort.length <= 12) {
+      s = noEffort;
+    } else {
+      const first = s.split(/[- ]/)[0];
+      s = first.length > 12 ? first.slice(0, 12) : first;
+    }
   }
-  return s || model.slice(0, 12);
+  return s || trimmed.slice(0, 12);
 }
 
 function fmtDuration(ms: number | null | undefined): string {

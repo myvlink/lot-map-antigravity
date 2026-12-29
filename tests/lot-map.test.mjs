@@ -1401,3 +1401,143 @@ test('sliding window: latestSeq stays monotonic and delta feed works past MAX_EV
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+async function queryServerEvents(events) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lot-map-orch-cases-'));
+  const proc = spawn(process.execPath, [SERVER_BIN, '--data-dir', tmpDir], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  fs.writeFileSync(
+    path.join(tmpDir, 'events.jsonl'),
+    events.map((e) => JSON.stringify(e)).join('\n') + '\n'
+  );
+  let buf = '';
+  const pending = new Map();
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const resolve = pending.get(msg.id);
+        pending.delete(msg.id);
+        resolve(msg);
+      }
+    }
+  });
+  function rpc(id, method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`RPC timeout: ${method}`)), 5000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+  try {
+    await rpc(1, 'initialize', {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '1.0.0' },
+    });
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const call = await rpc(2, 'tools/call', { name: 'open_lot_map', arguments: {} });
+    return call.result.structuredContent;
+  } finally {
+    proc.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+test('orchestrator edge case 1: manual between-turn switch (Neon -> Carbon) stays single-core', async () => {
+  const now = Date.now();
+  const sc = await queryServerEvents([
+    { ts: now - 5000, conversationId: 'c1', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 4500, conversationId: 'c1', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 4000, conversationId: 'c1', hookEvent: 'Stop', phase: 'instant', station: 'you', target: 'done', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 2000, conversationId: 'c1', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-carbon-medium', toolCallId: '', error: false, model: 'gemini-4-carbon-medium' },
+    { ts: now - 1500, conversationId: 'c1', hookEvent: 'PreToolUse', phase: 'start', station: 'files', verb: 'read', target: 'app.ts', toolCallId: 'f1', error: false, model: 'gemini-4-carbon-medium' },
+    { ts: now - 1400, conversationId: 'c1', hookEvent: 'PostToolUse', phase: 'end', station: 'files', verb: 'read', target: 'app.ts', toolCallId: 'f1', error: false, model: 'gemini-4-carbon-medium' },
+  ]);
+  assert.equal(sc.orchestrator, null);
+  assert.equal(sc.model, 'gemini-4-carbon-medium');
+  const sw = sc.rows.find((r) => r.kind === 'switch');
+  assert.ok(sw, 'expected switch row');
+  assert.equal(sw.fromModel, 'gemini-4-neon-medium');
+  assert.equal(sw.toModel, 'gemini-4-carbon-medium');
+  assert.ok(sc.info.sessionModels.every((m) => m.role === 'model'));
+});
+
+test('orchestrator edge case 2: switching Orchestrator planner from Neon to Carbon keeps Carbon as planner', async () => {
+  const now = Date.now();
+  const sc = await queryServerEvents([
+    { ts: now - 9000, conversationId: 'c2', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8500, conversationId: 'c2', hookEvent: 'PreToolUse', phase: 'start', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8400, conversationId: 'c2', hookEvent: 'PostToolUse', phase: 'end', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8300, conversationId: 'c2', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8000, conversationId: 'c2', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 7000, conversationId: 'c2', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 6500, conversationId: 'c2', hookEvent: 'Stop', phase: 'instant', station: 'you', target: 'done', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    // Turn 2: planner switched to Carbon
+    { ts: now - 1000, conversationId: 'c2', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-carbon-medium', toolCallId: '', error: false, model: 'gemini-4-carbon-medium' },
+  ]);
+  assert.equal(sc.orchestrator?.enabled, true);
+  assert.equal(sc.orchestrator?.planner.model, 'gemini-4-carbon-medium');
+  assert.equal(sc.orchestrator?.executor.model, 'gemini-helium-high');
+  assert.equal(sc.orchestrator?.activeRole, 'plan');
+});
+
+test('orchestrator edge case 3: same-family Neon High (Plan) + Neon Low (Exec) pairs via exit_plan_mode', async () => {
+  const now = Date.now();
+  const sc = await queryServerEvents([
+    { ts: now - 5000, conversationId: 'c3', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-high', toolCallId: '', error: false, model: 'gemini-4-neon-high' },
+    { ts: now - 4500, conversationId: 'c3', hookEvent: 'PreToolUse', phase: 'start', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-high' },
+    { ts: now - 4400, conversationId: 'c3', hookEvent: 'PostToolUse', phase: 'end', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-high' },
+    { ts: now - 4300, conversationId: 'c3', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-4-neon-high', toolCallId: '', error: false, model: 'gemini-4-neon-high' },
+    { ts: now - 2000, conversationId: 'c3', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-low', toolCallId: '', error: false, model: 'gemini-4-neon-low' },
+  ]);
+  assert.equal(sc.orchestrator?.enabled, true);
+  assert.equal(sc.orchestrator?.planner.model, 'gemini-4-neon-high');
+  assert.equal(sc.orchestrator?.executor.model, 'gemini-4-neon-low');
+  assert.equal(sc.orchestrator?.activeRole, 'exec');
+});
+
+test('orchestrator edge case 4: turning Orchestrator off (rejected exit_plan_mode or standalone file edit) resets to null', async () => {
+  const now = Date.now();
+  // 4a: exit_plan_mode rejected with error (like unknown tool)
+  const scErr = await queryServerEvents([
+    { ts: now - 9000, conversationId: 'c4a', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8500, conversationId: 'c4a', hookEvent: 'PreToolUse', phase: 'start', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8400, conversationId: 'c4a', hookEvent: 'PostToolUse', phase: 'end', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8300, conversationId: 'c4a', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8000, conversationId: 'c4a', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 7000, conversationId: 'c4a', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 6500, conversationId: 'c4a', hookEvent: 'Stop', phase: 'instant', station: 'you', target: 'done', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    // Next turn: standalone model attempts exit_plan_mode and fails
+    { ts: now - 3000, conversationId: 'c4a', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 2500, conversationId: 'c4a', hookEvent: 'PreToolUse', phase: 'start', station: 'you', target: 'exit_plan_mode', toolCallId: 'p2', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 2400, conversationId: 'c4a', hookEvent: 'PostToolUse', phase: 'end', station: 'you', target: 'exit_plan_mode', toolCallId: 'p2', error: true, errorText: 'unknown tool: exit_plan_mode', model: 'gemini-4-neon-medium' },
+  ]);
+  assert.equal(scErr.orchestrator, null);
+
+  // 4b: standalone Carbon edits a file directly after Stop without exit_plan_mode
+  const scEdit = await queryServerEvents([
+    { ts: now - 9000, conversationId: 'c4b', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8500, conversationId: 'c4b', hookEvent: 'PreToolUse', phase: 'start', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8400, conversationId: 'c4b', hookEvent: 'PostToolUse', phase: 'end', station: 'you', target: 'exit_plan_mode', toolCallId: 'p1', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8300, conversationId: 'c4b', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-4-neon-medium', toolCallId: '', error: false, model: 'gemini-4-neon-medium' },
+    { ts: now - 8000, conversationId: 'c4b', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 7000, conversationId: 'c4b', hookEvent: 'PostInvocation', phase: 'end', station: 'model', target: 'gemini-helium-high', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    { ts: now - 6500, conversationId: 'c4b', hookEvent: 'Stop', phase: 'instant', station: 'you', target: 'done', toolCallId: '', error: false, model: 'gemini-helium-high' },
+    // Next turn: standalone Carbon edits a file without any plan hand-off
+    { ts: now - 3000, conversationId: 'c4b', hookEvent: 'PreInvocation', phase: 'start', station: 'model', target: 'gemini-4-carbon-medium', toolCallId: '', error: false, model: 'gemini-4-carbon-medium' },
+    { ts: now - 2500, conversationId: 'c4b', hookEvent: 'PreToolUse', phase: 'start', station: 'files', verb: 'edit', target: 'app.ts', toolCallId: 'e1', error: false, model: 'gemini-4-carbon-medium' },
+    { ts: now - 2400, conversationId: 'c4b', hookEvent: 'PostToolUse', phase: 'end', station: 'files', verb: 'edit', target: 'app.ts', toolCallId: 'e1', error: false, model: 'gemini-4-carbon-medium' },
+  ]);
+  assert.equal(scEdit.orchestrator, null);
+  assert.equal(scEdit.model, 'gemini-4-carbon-medium');
+});

@@ -593,9 +593,22 @@ function getSnapshot(requestedConvId) {
   const stepCallsByConv = new Map(); // cid -> array of row objects finished in current step
   const primaryModelInflight = new Map();
   const allModelInflight = new Map();
+  const PLANNER_RE = /neon|carbon|argon|pro|opus|plan|orchestrator/i;
+  const EXEC_RE = /helium|hydrogen|flash|sonnet|haiku|exec/i;
   const modelStats = new Map(); // model -> { model, count, durationMs, firstIdx, lastTs }
   const plannerModels = new Set();
   const executorModels = new Set();
+  const confirmedPlannerModels = new Set();
+  const confirmedExecutorModels = new Set();
+  let orchestratorActive = false;
+  let currentPlanner = '';
+  let currentExecutor = '';
+  let turnHadPlanHandoff = false;
+  let awaitingExecFrom = '';
+  let awaitingPlanFrom = '';
+  let turnFirstModel = '';
+  let pendingExitPlanModel = '';
+  let pendingEnterPlanModel = '';
   const lastErrors = {};
   const route = [];
   const rows = [];
@@ -661,10 +674,22 @@ function getSnapshot(requestedConvId) {
         for (const s of STATIONS) turnErrors[s] = 0;
         primaryTurnEnded = false;
         primaryTurnStartTs = 0;
+        turnHadPlanHandoff = false;
+        awaitingExecFrom = '';
+        awaitingPlanFrom = '';
+        turnFirstModel = '';
+        pendingExitPlanModel = '';
+        pendingEnterPlanModel = '';
       } else if (ev.hookEvent === 'PreInvocation' && primaryTurnEnded) {
         for (const s of STATIONS) turnErrors[s] = 0;
         primaryTurnEnded = false;
         primaryTurnStartTs = ts;
+        turnHadPlanHandoff = false;
+        awaitingExecFrom = '';
+        awaitingPlanFrom = '';
+        turnFirstModel = ev.model && String(ev.model).trim() !== 'model' ? String(ev.model).trim() : '';
+        pendingExitPlanModel = '';
+        pendingEnterPlanModel = '';
       } else if (ev.hookEvent === 'PreInvocation' && primaryTurnStartTs === 0) {
         primaryTurnStartTs = ts;
       }
@@ -683,6 +708,62 @@ function getSnapshot(requestedConvId) {
         }
         if (ev.hookEvent === 'PreInvocation' || !prevPrimarySwitchModel) {
           prevPrimarySwitchModel = mName;
+        }
+
+        if (ev.hookEvent === 'PreInvocation') {
+          if (!turnFirstModel) {
+            turnFirstModel = mName;
+          }
+          if (awaitingExecFrom && mName !== awaitingExecFrom) {
+            currentPlanner = awaitingExecFrom;
+            currentExecutor = mName;
+            plannerModels.add(currentPlanner);
+            executorModels.add(currentExecutor);
+            confirmedPlannerModels.add(currentPlanner);
+            confirmedExecutorModels.add(currentExecutor);
+            orchestratorActive = true;
+            awaitingExecFrom = '';
+          } else if (awaitingPlanFrom && mName !== awaitingPlanFrom) {
+            currentExecutor = awaitingPlanFrom;
+            currentPlanner = mName;
+            plannerModels.add(currentPlanner);
+            executorModels.add(currentExecutor);
+            confirmedPlannerModels.add(currentPlanner);
+            confirmedExecutorModels.add(currentExecutor);
+            orchestratorActive = true;
+            awaitingPlanFrom = '';
+          } else if (turnFirstModel && mName !== turnFirstModel) {
+            // Mid-turn model switch (selector is locked mid-turn, so this only happens in Orchestrator)
+            orchestratorActive = true;
+            turnHadPlanHandoff = true;
+            const prev = turnFirstModel;
+            if (PLANNER_RE.test(prev) && EXEC_RE.test(mName)) {
+              currentPlanner = prev;
+              currentExecutor = mName;
+            } else if (PLANNER_RE.test(mName) && EXEC_RE.test(prev)) {
+              currentPlanner = mName;
+              currentExecutor = prev;
+            } else if (PLANNER_RE.test(prev) && !PLANNER_RE.test(mName)) {
+              currentPlanner = prev;
+              currentExecutor = mName;
+            } else if (PLANNER_RE.test(mName) && !PLANNER_RE.test(prev)) {
+              currentPlanner = mName;
+              currentExecutor = prev;
+            } else {
+              currentPlanner = prev;
+              currentExecutor = mName;
+            }
+            plannerModels.add(currentPlanner);
+            executorModels.add(currentExecutor);
+          } else if (orchestratorActive && !turnHadPlanHandoff) {
+            // Start of a new turn while Orchestrator is active (e.g. planner switched from Neon to Carbon)
+            if (
+              mName !== currentExecutor &&
+              (plannerModels.has(mName) || (PLANNER_RE.test(mName) && !EXEC_RE.test(mName)))
+            ) {
+              currentPlanner = mName;
+            }
+          }
         }
 
         latestModel = mName;
@@ -726,9 +807,61 @@ function getSnapshot(requestedConvId) {
       }
 
       if (ev.hookEvent === 'PreToolUse' && ev.target === 'exit_plan_mode' && lastPrimaryModel) {
+        pendingExitPlanModel = lastPrimaryModel;
         plannerModels.add(lastPrimaryModel);
+        currentPlanner = lastPrimaryModel;
+        orchestratorActive = true;
+        turnHadPlanHandoff = true;
+        awaitingExecFrom = lastPrimaryModel;
+      } else if (ev.hookEvent === 'PostToolUse' && ev.target === 'exit_plan_mode') {
+        const pm = pendingExitPlanModel || lastPrimaryModel;
+        if (ev.error) {
+          if (pm && !confirmedPlannerModels.has(pm)) plannerModels.delete(pm);
+          awaitingExecFrom = '';
+          turnHadPlanHandoff = false;
+          orchestratorActive = false;
+          if (currentPlanner === pm) currentPlanner = '';
+        } else if (pm) {
+          plannerModels.add(pm);
+          confirmedPlannerModels.add(pm);
+          currentPlanner = pm;
+          orchestratorActive = true;
+          turnHadPlanHandoff = true;
+          awaitingExecFrom = pm;
+        }
+        pendingExitPlanModel = '';
       } else if (ev.hookEvent === 'PreToolUse' && ev.target === 'enter_plan_mode' && lastPrimaryModel) {
+        pendingEnterPlanModel = lastPrimaryModel;
         executorModels.add(lastPrimaryModel);
+        currentExecutor = lastPrimaryModel;
+        orchestratorActive = true;
+        turnHadPlanHandoff = true;
+        awaitingPlanFrom = lastPrimaryModel;
+      } else if (ev.hookEvent === 'PostToolUse' && ev.target === 'enter_plan_mode') {
+        const em = pendingEnterPlanModel || lastPrimaryModel;
+        if (ev.error) {
+          if (em && !confirmedExecutorModels.has(em)) executorModels.delete(em);
+          awaitingPlanFrom = '';
+          turnHadPlanHandoff = false;
+          orchestratorActive = false;
+          if (currentExecutor === em) currentExecutor = '';
+        } else if (em) {
+          executorModels.add(em);
+          confirmedExecutorModels.add(em);
+          currentExecutor = em;
+          orchestratorActive = true;
+          turnHadPlanHandoff = true;
+          awaitingPlanFrom = em;
+        }
+        pendingEnterPlanModel = '';
+      } else if (
+        !turnHadPlanHandoff &&
+        ev.hookEvent === 'PostToolUse' &&
+        !ev.error &&
+        (ev.verb === 'write' || ev.verb === 'edit')
+      ) {
+        // Standalone file edits without a plan hand-off indicate Orchestrator Plan Mode is off
+        orchestratorActive = false;
       }
 
       if (ev.context && typeof ev.context === 'object') {
@@ -1051,77 +1184,51 @@ function getSnapshot(requestedConvId) {
     }
   }
 
-  // Detect dual-model Orchestrator (Plan + Execute) in the primary conversation
+  // Detect dual-model Orchestrator (Plan + Execute) ONLY when real orchestration hand-offs occurred
   let orchestrator = null;
-  if (modelStats.size >= 2) {
-    const sortedModels = Array.from(modelStats.values()).sort((a, b) => b.lastTs - a.lastTs);
-    const pair = sortedModels.slice(0, 2);
-    const mA = pair[0].model;
-    const mB = pair[1].model;
-    const PLANNER_RE = /neon|pro|opus|plan|orchestrator/i;
-    const EXEC_RE = /helium|carbon|flash|sonnet|haiku|exec/i;
-
-    let plannerModel = '';
-    let executorModel = '';
-
-    if (plannerModels.has(mA) && !plannerModels.has(mB)) {
-      plannerModel = mA;
-      executorModel = mB;
-    } else if (plannerModels.has(mB) && !plannerModels.has(mA)) {
-      plannerModel = mB;
-      executorModel = mA;
-    } else if (executorModels.has(mA) && !executorModels.has(mB)) {
-      executorModel = mA;
-      plannerModel = mB;
-    } else if (executorModels.has(mB) && !executorModels.has(mA)) {
-      executorModel = mB;
-      plannerModel = mA;
-    } else if (PLANNER_RE.test(mA) && EXEC_RE.test(mB)) {
-      plannerModel = mA;
-      executorModel = mB;
-    } else if (PLANNER_RE.test(mB) && EXEC_RE.test(mA)) {
-      plannerModel = mB;
-      executorModel = mA;
-    } else if (PLANNER_RE.test(mA) && !PLANNER_RE.test(mB)) {
-      plannerModel = mA;
-      executorModel = mB;
-    } else if (PLANNER_RE.test(mB) && !PLANNER_RE.test(mA)) {
-      plannerModel = mB;
-      executorModel = mA;
-    } else if (pair[0].firstIdx <= pair[1].firstIdx) {
-      plannerModel = mA;
-      executorModel = mB;
-    } else {
-      plannerModel = mB;
-      executorModel = mA;
+  if (orchestratorActive && currentPlanner) {
+    const plannerModel = currentPlanner;
+    let executorModel = currentExecutor && currentExecutor !== plannerModel ? currentExecutor : '';
+    if (!executorModel && modelStats.size >= 2) {
+      const candidates = Array.from(modelStats.values())
+        .filter((m) => m.model !== plannerModel)
+        .sort((a, b) => b.lastTs - a.lastTs);
+      const picked =
+        candidates.find((c) => executorModels.has(c.model)) ||
+        candidates.find((c) => EXEC_RE.test(c.model) && !PLANNER_RE.test(c.model)) ||
+        candidates.find((c) => EXEC_RE.test(c.model)) ||
+        candidates[0];
+      if (picked) executorModel = picked.model;
     }
 
-    const pStat = modelStats.get(plannerModel);
-    const eStat = modelStats.get(executorModel);
-    const effectiveActiveModel = activePrimaryModel || (modelActive ? lastPrimaryModel : '');
-    let activeRole = 'idle';
-    if (effectiveActiveModel === plannerModel) activeRole = 'plan';
-    else if (effectiveActiveModel === executorModel) activeRole = 'exec';
-    else if (lastPrimaryModel === plannerModel) activeRole = 'plan';
-    else if (lastPrimaryModel === executorModel) activeRole = 'exec';
+    if (plannerModel && executorModel && plannerModel !== executorModel) {
+      const pStat = modelStats.get(plannerModel);
+      const eStat = modelStats.get(executorModel);
+      const effectiveActiveModel = activePrimaryModel || (modelActive ? lastPrimaryModel : '');
+      let activeRole = 'idle';
+      if (effectiveActiveModel === plannerModel) activeRole = 'plan';
+      else if (effectiveActiveModel === executorModel) activeRole = 'exec';
+      else if (lastPrimaryModel === plannerModel) activeRole = 'plan';
+      else if (lastPrimaryModel === executorModel) activeRole = 'exec';
 
-    orchestrator = {
-      enabled: true,
-      activeRole,
-      lastPhase: lastPrimaryPhase,
-      planner: {
-        model: plannerModel,
-        count: pStat?.count || 0,
-        durationMs: pStat?.durationMs || 0,
-        active: modelActive && effectiveActiveModel === plannerModel,
-      },
-      executor: {
-        model: executorModel,
-        count: eStat?.count || 0,
-        durationMs: eStat?.durationMs || 0,
-        active: modelActive && effectiveActiveModel === executorModel,
-      },
-    };
+      orchestrator = {
+        enabled: true,
+        activeRole,
+        lastPhase: lastPrimaryPhase,
+        planner: {
+          model: plannerModel,
+          count: pStat?.count || 0,
+          durationMs: pStat?.durationMs || 0,
+          active: modelActive && effectiveActiveModel === plannerModel,
+        },
+        executor: {
+          model: executorModel,
+          count: eStat?.count || 0,
+          durationMs: eStat?.durationMs || 0,
+          active: modelActive && effectiveActiveModel === executorModel,
+        },
+      };
+    }
   }
 
   // Drop stale active calls older than 10 minutes
@@ -1261,7 +1368,17 @@ function getSnapshot(requestedConvId) {
     }
     const mName = ev.model ? String(ev.model).trim() : '';
     if (mName && mName !== 'model' && (ev.hookEvent === 'PreInvocation' || ev.hookEvent === 'PostInvocation')) {
-      const roleKey = isSub ? 'subagent' : orchestrator?.planner.model === mName ? 'plan' : orchestrator?.executor.model === mName ? 'exec' : 'model';
+      const roleKey = isSub
+        ? 'subagent'
+        : orchestrator?.planner.model === mName
+        ? 'plan'
+        : orchestrator?.executor.model === mName
+        ? 'exec'
+        : orchestrator?.enabled && confirmedPlannerModels.has(mName)
+        ? 'plan'
+        : orchestrator?.enabled && confirmedExecutorModels.has(mName)
+        ? 'exec'
+        : 'model';
       const mk = `${mName}|${roleKey}`;
       let entry = allModelsMap.get(mk);
       if (!entry) {
