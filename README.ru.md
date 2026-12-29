@@ -6,6 +6,7 @@
 
 [English](README.md) | **Русский**
 
+[![CI](https://github.com/myvlink/lot-map-antigravity/actions/workflows/ci.yml/badge.svg)](https://github.com/myvlink/lot-map-antigravity/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Antigravity](https://img.shields.io/badge/Platform-Antigravity-2ea44f.svg)](https://github.com/myvlink/lot-map-antigravity)
 [![Protocol: MCP App](https://img.shields.io/badge/Protocol-MCP%20App-6f42c1.svg)](https://github.com/modelcontextprotocol/ext-apps)
@@ -13,7 +14,7 @@
 
 Живая радиальная карта активности агента в боковой панели (`aux_pane`) и левом сайдбаре (`global`) Antigravity: вызовы инструментов, шаги моделей, заполнение контекста, попадание в кэш промптов и маршрут работы без раскрытия чувствительных данных.
 
-![Lot Map для Antigravity — интерфейс на русском](docs/screenshots/lot-map-ru.png)
+![Lot Map для Antigravity — живая демонстрация](docs/screenshots/lot-map-demo.gif)
 
 </div>
 
@@ -23,7 +24,25 @@
 
 Потребуются **Node.js** и **git**. Готовый однофайловый UI-бандл (`dist/app.html`) уже включён в репозиторий, поэтому нужно установить только runtime-зависимости.
 
-### macOS / Linux
+### Быстрая установка (в 1 команду)
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/myvlink/lot-map-antigravity/main/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/myvlink/lot-map-antigravity/main/install.ps1 | iex
+```
+
+*(Повторный запуск обновляет уже установленный плагин.)*
+
+### Ручная установка
+
+**macOS / Linux:**
 
 ```bash
 git clone https://github.com/myvlink/lot-map-antigravity.git ~/.gemini/config/plugins/lot-map
@@ -31,7 +50,7 @@ cd ~/.gemini/config/plugins/lot-map
 npm ci --omit=dev
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/myvlink/lot-map-antigravity.git "$env:USERPROFILE\.gemini\config\plugins\lot-map"
@@ -52,6 +71,7 @@ npm ci --omit=dev
 - **10 нативных станций Antigravity** вокруг двухъядерного хаба **План / Код** (Orchestrator) с кольцом заполнения контекста и 4 индикаторами MCP-серверов.
 - **Колонка «Инфо»:** модели и контекст (с долей попаданий в кэш и экономией токенов), использованные в сессии скиллы/MCP, субагенты, плагины, хуки и MCP-серверы.
 - **Адаптивная лента *Последние вызовы*:** закреплённые активные строки, группировка повторяющихся вызовов, раскрываемые причины ошибок и очищенный вывод `run_command` с копированием в один клик (`📋`), быстрый поиск, фильтры по станциям/ошибкам, переход к файлам и диагностика `↗ В чат`.
+- **Экспорт сводки в Markdown:** кнопка **Отчёт** в тулбаре копирует готовую сводку сессии (модели, заполнение контекста, попадание в кэш, таблица по станциям и аномалии).
 - **Производительность:** инкрементальное дочитывание лога (`tail-read`), пропуск обновлений по `sinceSeq` (`{ unchanged: true }`), дельта-доставка `feed`, выборочное обновление DOM по ключам, `requestAnimationFrame` по требованию и полная пауза в фоне через `visibilitychange`.
 
 ### 10 станций Antigravity
@@ -72,6 +92,8 @@ npm ci --omit=dev
 ## Темы и локализация
 
 Моментальное переключение между **русским** и **английским** языками, **4 темы оформления** (`Default`, `Night Sky`, `Amber`, `Mono`), прозрачный фон, масштаб (`75%`–`145%`), режим кольца контекста `Полный (1M)` / `Компактный (200k)` и режим уменьшенной анимации. Настройки сохраняются в `$PLUGIN_DATA/prefs.json`.
+
+![Lot Map для Antigravity — русский интерфейс (тема Night Sky)](docs/screenshots/lot-map-ru.png)
 
 ![Lot Map для Antigravity — английский интерфейс (тема Default)](docs/screenshots/lot-map-en.png)
 

@@ -399,6 +399,9 @@ const I18N = {
     showCmdOut: 'Command output',
     feedSearchPlaceholder: 'Filter…',
     copy: 'Copy',
+    copySummary: 'Summary',
+    copySummaryTitle: 'Copy Markdown session summary',
+    copySummaryDone: 'Copied',
     legendTitle: 'Legend',
   },
   ru: {
@@ -451,6 +454,9 @@ const I18N = {
     showCmdOut: 'Вывод команд',
     feedSearchPlaceholder: 'Фильтр…',
     copy: 'Копировать',
+    copySummary: 'Отчёт',
+    copySummaryTitle: 'Скопировать сводку сессии в Markdown',
+    copySummaryDone: 'Скопировано',
     legendTitle: 'Легенда',
   },
 };
@@ -520,17 +526,23 @@ function fmtTokens(n: number): string {
 function shortModel(model: string): string {
   if (!model || model === 'model') return 'model';
   let s = model
-    .replace(/^gemini-(\d+-)?/i, '')
-    .replace(/^claude-/i, '')
+    .trim()
+    .replace(/^gemini[- ](\d+(?:\.\d+)?[- ])?(?=[a-z])/i, '')
+    .replace(/^gemini[- ]/i, '')
+    .replace(/^claude[- ]/i, '')
     .replace(/-tiered-/i, '-')
     .replace(/-\d{8}$/, '')
-    .replace(/-medium$/i, '-med')
-    .replace(/-high$/i, '-hi')
-    .replace(/-low$/i, '-lo');
-  if (s.length > 11) {
-    s = s.split('-')[0].slice(0, 11);
+    .replace(/\s*\(xhigh\)|-xhigh$/i, '-xh')
+    .replace(/\s*\(high\)|-high$/i, '-hi')
+    .replace(/\s*\(medium\)|-medium$/i, '-med')
+    .replace(/\s*\(low\)|-low$/i, '-lo')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (s.length > 12) {
+    const first = s.split(/[- ]/)[0];
+    s = first.length > 12 ? first.slice(0, 12) : first;
   }
-  return s;
+  return s || model.slice(0, 12);
 }
 
 function fmtDuration(ms: number | null | undefined): string {
@@ -689,7 +701,108 @@ const sessionSelect = el('select', { 'aria-label': 'Session' });
 const infoBtn = el('button', { type: 'button', class: 'active', title: 'Toggle info panel' }, I18N.en.infoBtn);
 const langBtn = el('button', { type: 'button' }, 'EN');
 const settingsBtn = el('button', { type: 'button', title: 'Settings', 'aria-label': 'Settings' }, '⚙');
+const copySummaryBtn = el(
+  'button',
+  { type: 'button', title: I18N.en.copySummaryTitle, 'aria-label': I18N.en.copySummaryTitle },
+  I18N.en.copySummary
+);
 const clearBtn = el('button', { type: 'button' }, I18N.en.clear);
+
+function buildMarkdownSummary(): string {
+  const lines: string[] = [];
+  const isRu = lang === 'ru';
+  lines.push(isRu ? '## Сводка сессии Lot Map' : '## Lot Map Session Summary');
+  const orch = snapshot.orchestrator;
+  if (orch?.enabled) {
+    lines.push(
+      `- **${I18N[lang].orch}:** ${I18N[lang].plan} \`${shortModel(orch.planner.model)}\` (${orch.planner.count}×) · ${I18N[lang].exec} \`${shortModel(orch.executor.model)}\` (${orch.executor.count}×)`
+    );
+  } else if (snapshot.model) {
+    lines.push(`- **Model:** \`${shortModel(snapshot.model)}\``);
+  }
+  const ctx = snapshot.context;
+  if (ctx && ctx.totalTokens > 0) {
+    const pct = Math.round((ctx.ratio || 0) * 100);
+    const cachePct =
+      ctx.cacheHitRatio !== undefined ? Math.round(ctx.cacheHitRatio * 100) : null;
+    const cachePart =
+      cachePct !== null
+        ? ` · ${I18N[lang].cacheHit} ${cachePct}% (${fmtTokens(ctx.cacheReadTokens || 0)})`
+        : '';
+    lines.push(
+      `- **${isRu ? 'Контекст' : 'Context'}:** ${fmtTokens(ctx.totalTokens)} / ${fmtTokens(ctx.limitTokens)} (${pct}%)${cachePart}`
+    );
+  }
+  const totalCalls = STATION_DEFS.reduce((acc, d) => acc + (snapshot.counts[d.id] || 0), 0);
+  const totalErrs = STATION_DEFS.reduce((acc, d) => acc + (snapshot.errors[d.id] || 0), 0);
+  const dur = snapshot.totalDurationMs ? fmtDuration(snapshot.totalDurationMs) : '';
+  lines.push(
+    `- **${isRu ? 'Итого' : 'Totals'}:** ${totalCalls} ${I18N[lang].calls}${totalErrs > 0 ? ` · ${totalErrs} ${I18N[lang].errShort}` : ''}${dur ? ` · ${dur}` : ''}`
+  );
+  const used = STATION_DEFS.filter((d) => (snapshot.counts[d.id] || 0) > 0);
+  if (used.length > 0) {
+    lines.push('');
+    lines.push(
+      isRu
+        ? '| Станция | Вызовов | Ошибок | Время |'
+        : '| Station | Calls | Errors | Time |'
+    );
+    lines.push('| :--- | ---: | ---: | ---: |');
+    for (const d of used) {
+      const c = snapshot.counts[d.id] || 0;
+      const e = snapshot.errors[d.id] || 0;
+      const tMs = snapshot.timeByStation?.[d.id];
+      lines.push(`| ${d.label[lang]} | ${c} | ${e} | ${tMs ? fmtDuration(tMs) : '—'} |`);
+    }
+  }
+  if (snapshot.anomalies?.errorStreak) {
+    lines.push(
+      `\n- ⚠ ${snapshot.anomalies.errorStreak.count} ${I18N[lang].errStreak} (${snapshot.anomalies.errorStreak.station}): ${snapshot.anomalies.errorStreak.errorText || snapshot.anomalies.errorStreak.target}`
+    );
+  }
+  if (snapshot.anomalies?.loop) {
+    lines.push(
+      `- ↻ ${I18N[lang].loopWarn}: ${snapshot.anomalies.loop.stations.join(' ↔ ')} (${snapshot.anomalies.loop.count}×)`
+    );
+  }
+  return lines.join('\n');
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+copySummaryBtn.addEventListener('click', async () => {
+  const md = buildMarkdownSummary();
+  const ok = await copyTextSafe(md);
+  if (ok) {
+    copySummaryBtn.textContent = I18N[lang].copySummaryDone;
+    window.setTimeout(() => {
+      copySummaryBtn.textContent = I18N[lang].copySummary;
+    }, 1500);
+  }
+});
 
 infoBtn.addEventListener('click', () => {
   const isNarrow = window.innerWidth <= 560;
@@ -945,7 +1058,7 @@ tdCheck.addEventListener('change', () => {
   savePrefs({ showTokenDeltas });
 });
 
-toolbar.append(brand, sessionSelect, infoBtn, langBtn, legendBtn, settingsBtn, clearBtn, settingsPopover, legendPopover);
+toolbar.append(brand, sessionSelect, infoBtn, langBtn, legendBtn, settingsBtn, copySummaryBtn, clearBtn, settingsPopover, legendPopover);
 
 // Map card + Zoom controls
 const mapCard = el('div', { class: 'map-card' });
@@ -2103,6 +2216,9 @@ function applyLangText() {
   infoBtn.textContent = I18N[lang].infoBtn;
   langBtn.textContent = lang.toUpperCase();
   clearBtn.textContent = I18N[lang].clear;
+  copySummaryBtn.textContent = I18N[lang].copySummary;
+  copySummaryBtn.title = I18N[lang].copySummaryTitle;
+  copySummaryBtn.setAttribute('aria-label', I18N[lang].copySummaryTitle);
   feedTitle.textContent = I18N[lang].recent;
   planTag.textContent = I18N[lang].plan;
   execTag.textContent = I18N[lang].exec;

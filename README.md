@@ -6,6 +6,7 @@
 
 **English** | [Русский](README.ru.md)
 
+[![CI](https://github.com/myvlink/lot-map-antigravity/actions/workflows/ci.yml/badge.svg)](https://github.com/myvlink/lot-map-antigravity/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Antigravity](https://img.shields.io/badge/Platform-Antigravity-2ea44f.svg)](https://github.com/myvlink/lot-map-antigravity)
 [![Protocol: MCP App](https://img.shields.io/badge/Protocol-MCP%20App-6f42c1.svg)](https://github.com/modelcontextprotocol/ext-apps)
@@ -13,7 +14,7 @@
 
 A live radial activity map of agent work in the Antigravity side pane (`aux_pane`) and left sidebar (`global`) — showing tool calls, model steps, context fill, prompt cache efficiency, and recent route without exposing sensitive content.
 
-![Lot Map for Antigravity — English UI](docs/screenshots/lot-map-en.png)
+![Lot Map for Antigravity — live demo](docs/screenshots/lot-map-demo.gif)
 
 </div>
 
@@ -23,7 +24,25 @@ A live radial activity map of agent work in the Antigravity side pane (`aux_pane
 
 Requires **Node.js** and **git**. The prebuilt single-file UI bundle (`dist/app.html`) is included, so only runtime dependencies need to be installed.
 
-### macOS / Linux
+### Quick install (1 command)
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/myvlink/lot-map-antigravity/main/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/myvlink/lot-map-antigravity/main/install.ps1 | iex
+```
+
+*(Running the same command again updates an existing installation.)*
+
+### Manual install
+
+**macOS / Linux:**
 
 ```bash
 git clone https://github.com/myvlink/lot-map-antigravity.git ~/.gemini/config/plugins/lot-map
@@ -31,7 +50,7 @@ cd ~/.gemini/config/plugins/lot-map
 npm ci --omit=dev
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/myvlink/lot-map-antigravity.git "$env:USERPROFILE\.gemini\config\plugins\lot-map"
@@ -52,6 +71,7 @@ Restart Antigravity (or refresh Plugins) if the plugin does not appear immediate
 - **10 native Antigravity stations** arranged around a dual-core **Plan / Exec** Orchestrator hub with a live context fill ring and 4 MCP server indicator dots.
 - **Info column:** Models & Context (with prompt cache hit ratio and cached token savings), Used this session, Subagents, Plugins, and Hooks & MCP.
 - **Adaptive *Recent calls*:** pinned running rows, folded consecutive calls, expandable error reasons & sanitized `run_command` output with one-click copy (`📋`), quick text search, station/error filters, click-to-open files, and `↗ Chat` diagnostics.
+- **One-click Markdown summary:** click **Summary** in the toolbar to copy a clean Markdown report of models, context fill, cache hit ratio, station breakdown, and anomalies.
 - **Performance & polish:** incremental tail-reading, `sinceSeq` short-circuiting (`{ unchanged: true }`), delta `feed` delivery, dirty-key DOM rendering, on-demand `requestAnimationFrame`, and full background pause via `visibilitychange`.
 
 ### 10 Native Stations
@@ -72,6 +92,8 @@ Restart Antigravity (or refresh Plugins) if the plugin does not appear immediate
 ## Themes & Localization
 
 Switch instantly between **English** and **Russian**, pick from **4 theme skins** (`Default`, `Night Sky`, `Amber`, `Mono`), enable a transparent background, adjust zoom (`75%`–`145%`), toggle `Full (1M)` / `Compact (200k)` context ring scaling, or enable reduced motion. Preferences are persisted to `$PLUGIN_DATA/prefs.json`.
+
+![Lot Map for Antigravity — English UI (Default theme)](docs/screenshots/lot-map-en.png)
 
 ![Lot Map for Antigravity — Russian UI (Night Sky theme)](docs/screenshots/lot-map-ru.png)
 
