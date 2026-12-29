@@ -1,0 +1,21 @@
+{
+  "name": "lot-map",
+  "displayName": "Lot Map",
+  "description": "Live radial activity map of agent work in the side pane: shows tool calls, model steps, context fill, and recent route without exposing sensitive content.",
+  "version": "0.1.0",
+  "author": {
+    "name": "myvlink",
+    "url": "https://github.com/myvlink"
+  },
+  "homepage": "https://github.com/myvlink/lot-map-antigravity",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/myvlink/lot-map-antigravity"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Lot Map",
+    "Show live agent activity map",
+    "Check current session activity in Lot Map"
+  ]
+}

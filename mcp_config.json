@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "lot_map": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/bin/server.mjs", "--data-dir", "${PLUGIN_DATA}"]
+    }
+  }
+}
