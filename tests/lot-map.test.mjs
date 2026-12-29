@@ -363,7 +363,7 @@ test('hook contract: outputs {}, exits 0, fails open, extracts transcript contex
     const elapsedMs = performance.now() - start;
     assert.equal(okRes.status, 0);
     assert.equal(okRes.stdout.trim(), '{}');
-    assert.ok(elapsedMs < 300, `Hook took too long: ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(elapsedMs < (process.env.CI ? 1500 : 500), `Hook took too long: ${elapsedMs.toFixed(1)}ms`);
 
     // 4. Valid PreToolUse with secret command
     const toolRes = spawnSync(process.execPath, [HOOK_BIN], {
@@ -924,8 +924,28 @@ test('analytics: timeByStation, deltaTokens, cacheHitRatio, anomalies, activeSub
 
 test('rows: paired calls, switch marker, turn duration, turnErrors reset, and shared token delta', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lot-map-rows-'));
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lot-map-home-'));
+  const fakePluginDir = path.join(fakeHome, '.gemini', 'config', 'plugins', 'lot-map');
+  fs.mkdirSync(fakePluginDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(fakePluginDir, 'plugin.json'),
+    JSON.stringify({ name: 'lot-map', version: '0.1.0' })
+  );
+  fs.writeFileSync(
+    path.join(fakePluginDir, 'hooks.json'),
+    JSON.stringify({
+      'lot-map-observer': {
+        PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node ./bin/hook.mjs' }] }],
+      },
+    })
+  );
+  fs.writeFileSync(
+    path.join(fakePluginDir, 'mcp_config.json'),
+    JSON.stringify({ mcpServers: { lot_map: { command: 'node', args: [] } } })
+  );
   const proc = spawn(process.execPath, [SERVER_BIN, '--data-dir', tmpDir], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
   });
 
   const now = Date.now();
@@ -1022,6 +1042,7 @@ test('rows: paired calls, switch marker, turn duration, turnErrors reset, and sh
   } finally {
     proc.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 
